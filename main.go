@@ -1,15 +1,18 @@
 package main
 
 import (
+	"context"
 	"flag"
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"regexp"
 	"runtime"
 	"runtime/debug"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/UnitVectorY-Labs/ghorgsync/internal/archived"
@@ -98,6 +101,7 @@ func run() (exitCode int) {
 	noColorFlag := flag.Bool("no-color", false, "Disable color output")
 	noProgressFlag := flag.Bool("no-progress", false, "Suppress the live progress bar (useful for scripting, CI, and when output is consumed by another program)")
 	workersFlag := flag.String("workers", "", "Maximum concurrent repositories (GHORGSYNC_WORKERS; default: 4 times logical CPU count, capped at 32; 1 for sequential processing)")
+	gitIdleTimeoutFlag := flag.String("git-idle-timeout", "", "Cancel Git after this duration without output (GHORGSYNC_GIT_IDLE_TIMEOUT; default: 2m; 0 disables)")
 	cloneOnlyFlag := flag.Bool("clone", false, "Only clone missing repositories (skip processing existing repos)")
 	statusFlag := flag.Bool("status", false, "Show status of repositories (dirty repos and branch drift only)")
 	deleteArchivedFlag := flag.Bool("delete-archived", false, "Delete eligible local clones excluded because they are archived (non-interactive)")
@@ -148,7 +152,11 @@ func run() (exitCode int) {
 
 	// Load and validate config
 	workersSet := false
+	gitIdleTimeoutSet := false
 	flag.Visit(func(f *flag.Flag) {
+		if f.Name == "git-idle-timeout" {
+			gitIdleTimeoutSet = true
+		}
 		if f.Name == "workers" {
 			workersSet = true
 		}
@@ -158,6 +166,14 @@ func run() (exitCode int) {
 		printer.ConfigError(err)
 		return 1
 	}
+	idleTimeout, err := config.ResolveGitIdleTimeout(*gitIdleTimeoutFlag, os.Getenv("GHORGSYNC_GIT_IDLE_TIMEOUT"), gitIdleTimeoutSet)
+	if err != nil {
+		printer.ConfigError(err)
+		return 1
+	}
+	ctx, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stopSignals()
+	gitOptions := sync.GitOptions{Context: ctx, IdleTimeout: idleTimeout}
 	// Cleanup must finish before the next repository.
 	if *cleanFlag {
 		workerCount = 1
@@ -242,7 +258,7 @@ func run() (exitCode int) {
 
 	// Create sync engine
 	printer.Verbose("directory scan elapsed: %s", time.Since(scanStarted).Round(time.Millisecond))
-	eng := sync.NewEngine(dir, int(verbosity), printer.Verbose, printer.Trace)
+	eng := sync.NewEngine(dir, int(verbosity), printer.Verbose, printer.Trace, gitOptions)
 
 	// Build lookup map from repo name → RepoInfo
 	repoMap := make(map[string]model.RepoInfo, len(included))
@@ -267,7 +283,7 @@ func run() (exitCode int) {
 		runRepoWorkers(scanResult.ManagedMissing, repoMap, workerCount, dir, int(verbosity), false, false, printer, (*sync.Engine).CloneRepo, func(result model.RepoResult) {
 			handleResult(printer, result, &summary)
 			printer.AdvanceRepoProgress()
-		})
+		}, gitOptions)
 
 		printer.FinishRepoProgress()
 	} else if *statusFlag {
@@ -287,11 +303,14 @@ func run() (exitCode int) {
 				summary.Errors++
 			}
 			printer.AdvanceRepoProgress()
-		})
+		}, gitOptions)
 
 		printer.FinishRepoProgress()
 
 		printer.StatusSummary(len(scanResult.ManagedFound), summary.Dirty, summary.BranchDrift, summary.Errors, summary.Empty)
+		if ctx.Err() != nil {
+			return 1
+		}
 		return operationalExitCode(summary.Errors)
 	} else {
 		// Default mode: full sync
@@ -304,20 +323,20 @@ func run() (exitCode int) {
 		// Clone missing repos
 		runRepoWorkers(scanResult.ManagedMissing, repoMap, workerCount, dir, int(verbosity), false, false, printer, (*sync.Engine).CloneRepo, func(result model.RepoResult) {
 			handleResult(printer, result, &summary)
-			if *cleanFlag && result.Action == model.ActionCloned {
+			if *cleanFlag && result.Action == model.ActionCloned && ctx.Err() == nil {
 				cleanRepoIgnoredContent(eng, dir, result.Name, printer, *dryRunFlag, &summary)
 			}
 			printer.AdvanceRepoProgress()
-		})
+		}, gitOptions)
 
 		// Process existing repos
 		runRepoWorkers(scanResult.ManagedFound, repoMap, workerCount, dir, int(verbosity), *resetDivergedFlag, *dryRunFlag, printer, (*sync.Engine).ProcessRepo, func(result model.RepoResult) {
 			handleResult(printer, result, &summary)
-			if *cleanFlag && result.Action != model.ActionIdentityError {
+			if *cleanFlag && result.Action != model.ActionIdentityError && ctx.Err() == nil {
 				cleanRepoIgnoredContent(eng, dir, result.Name, printer, *dryRunFlag, &summary)
 			}
 			printer.AdvanceRepoProgress()
-		})
+		}, gitOptions)
 
 		printer.FinishRepoProgress()
 
@@ -333,6 +352,9 @@ func run() (exitCode int) {
 
 		// Report excluded-but-present
 		for _, entry := range scanResult.ExcludedButPresent {
+			if ctx.Err() != nil {
+				break
+			}
 			reason := "name matches exclude_repos"
 			var candidate model.RepoInfo
 			for _, repo := range allRepos {
@@ -343,7 +365,7 @@ func run() (exitCode int) {
 				}
 			}
 			if *deleteArchivedFlag && candidate.IsArchived {
-				result := deleteArchivedRepo(dir, candidate, printer, *forceFlag, *dryRunFlag)
+				result := deleteArchivedRepo(dir, candidate, int(verbosity), printer, *forceFlag, *dryRunFlag, gitOptions)
 				if result == "deleted" {
 					summary.ExcludedButPresent--
 					deletedArchived++
@@ -379,12 +401,15 @@ func run() (exitCode int) {
 		summary.Empty,
 		summary.Workspaces,
 	)
+	if ctx.Err() != nil {
+		return 1
+	}
 	return operationalExitCode(summary.Errors)
 }
 
 // Each repository gets its own diagnostics context. Only the serial consumer
 // updates summaries; the printer serializes worker diagnostics with results.
-func runRepoWorkers(names []string, repos map[string]model.RepoInfo, workerCount int, baseDir string, verbosity int, resetDiverged, dryRun bool, printer *output.Printer, operation func(*sync.Engine, model.RepoInfo) model.RepoResult, consume func(model.RepoResult)) {
+func runRepoWorkers(names []string, repos map[string]model.RepoInfo, workerCount int, baseDir string, verbosity int, resetDiverged, dryRun bool, printer *output.Printer, operation func(*sync.Engine, model.RepoInfo) model.RepoResult, consume func(model.RepoResult), options ...sync.GitOptions) {
 	sync.RunWorkers(names, workerCount, func(name string) model.RepoResult {
 		logf := func(format string, args ...any) {
 			printer.Verbose("repo %s: %s", name, fmt.Sprintf(format, args...))
@@ -392,7 +417,7 @@ func runRepoWorkers(names []string, repos map[string]model.RepoInfo, workerCount
 		tracef := func(format string, args ...any) {
 			printer.Trace("repo %s: %s", name, fmt.Sprintf(format, args...))
 		}
-		eng := sync.NewEngine(baseDir, verbosity, logf, tracef)
+		eng := sync.NewEngine(baseDir, verbosity, logf, tracef, options...)
 		eng.ResetDiverged = resetDiverged
 		eng.DryRun = dryRun
 		started := time.Now()
@@ -528,8 +553,19 @@ func validateDeletionFlags(deleteArchived, clone, status, clean bool) error {
 	return nil
 }
 
-func deleteArchivedRepo(root string, repo model.RepoInfo, printer *output.Printer, force, dryRun bool) string {
-	info, err := archived.Check(root, repo, force)
+func deleteArchivedRepo(root string, repo model.RepoInfo, verbosity int, printer *output.Printer, force, dryRun bool, options sync.GitOptions) string {
+	repoOpts := options
+	if verbosity >= 1 {
+		repoOpts.Logf = func(format string, args ...any) {
+			printer.Verbose("repo %s: %s", repo.Name, fmt.Sprintf(format, args...))
+		}
+	}
+	if verbosity >= 2 {
+		repoOpts.Tracef = func(format string, args ...any) {
+			printer.Trace("repo %s: %s", repo.Name, fmt.Sprintf(format, args...))
+		}
+	}
+	info, err := archived.Check(root, repo, force, repoOpts)
 	if err != nil {
 		if archived.IsRetained(err) {
 			printer.ArchivedStatus(repo.Name, "retained: "+err.Error()+"; use --force to override content/history protection", false)
@@ -543,7 +579,7 @@ func deleteArchivedRepo(root string, repo model.RepoInfo, printer *output.Printe
 		return "planned"
 	}
 	printer.ArchivedStatus(repo.Name, "local folder eligible for deletion", false)
-	if err := archived.Remove(root, repo, info, force); err != nil {
+	if err := archived.Remove(root, repo, info, force, repoOpts); err != nil {
 		if archived.IsRetained(err) {
 			printer.ArchivedStatus(repo.Name, "retained: "+err.Error()+"; --force overrides content/history protection", false)
 			return "retained"

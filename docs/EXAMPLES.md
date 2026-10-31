@@ -465,3 +465,32 @@ ghorgsync --delete-archived
 ```
 
 To also delete clones containing protected local work or unpublished history, use `ghorgsync --delete-archived --force`. Ignored files are removed with the archived clone. Without `--force`, tracked changes, non-ignored untracked files, submodules, and unpublished commits prevent removal. `--force` overrides these protections but preserves path and repository identity checks. Neither form prompts. See [Archived Repositories](USAGE.md#archived-repositories) for all safety checks.
+
+## Diagnosing Git Waits
+
+Show each active operation's elapsed time and time without output every 30 seconds.
+The default two-minute inactivity watchdog remains enabled:
+
+```bash
+ghorgsync --verbose
+```
+
+Stream raw Git output as it arrives:
+
+```bash
+ghorgsync --verbose --verbose
+```
+
+Allow five minutes without output instead of the default two minutes:
+
+```bash
+ghorgsync --git-idle-timeout 5m --verbose
+```
+
+Output restarts the inactivity timer, so a progressing command can run for hours.
+Silent work can still be legitimate; see [Git Output Inactivity](USAGE.md#git-output-inactivity).
+To disable the default watchdog or a timeout set in the environment for one run:
+
+```bash
+ghorgsync --git-idle-timeout 0
+```

@@ -18,12 +18,17 @@ type Engine struct {
 
 // NewEngine creates a new sync engine.
 // verbosity controls logging: 0=quiet, 1=verbose (cmd/exit), 2=trace (also raw output).
-func NewEngine(baseDir string, verbosity int, logf func(string, ...any), tracef func(string, ...any)) *Engine {
-	var inner GitRunner
-	if verbosity >= 2 && tracef != nil {
-		inner = &ExecGitRunner{tracef: tracef}
-	} else {
-		inner = &ExecGitRunner{}
+func NewEngine(baseDir string, verbosity int, logf func(string, ...any), tracef func(string, ...any), options ...GitOptions) *Engine {
+	settings := GitOptions{}
+	if len(options) > 0 {
+		settings = options[0]
+	}
+	inner := &ExecGitRunner{options: settings}
+	if verbosity >= 2 {
+		inner.tracef = tracef
+	}
+	if verbosity >= 1 {
+		inner.logf = logf
 	}
 
 	var gitRunner GitRunner = inner
@@ -103,7 +108,12 @@ func (e *Engine) ProcessRepo(repo model.RepoInfo) model.RepoResult {
 		result.Action = model.ActionDirty
 		result.DirtyFiles = files
 		// Get diff stats
-		adds, dels, _ := e.Git.DiffStats(repoDir)
+		adds, dels, err := e.Git.DiffStats(repoDir)
+		if commandInterrupted(err) {
+			result.Action = model.ActionFetchError
+			result.Error = err
+			return result
+		}
 		result.Additions = adds
 		result.Deletions = dels
 		return result
@@ -122,14 +132,31 @@ func (e *Engine) ProcessRepo(repo model.RepoInfo) model.RepoResult {
 	// Pull with ff-only
 	changed, err := e.Git.PullFF(repoDir)
 	if err != nil {
-		if e.ResetDiverged {
+		if e.ResetDiverged && !commandInterrupted(err) {
 			remoteRef := "origin/" + repo.DefaultBranch
 			ahead, behind, divErr := e.Git.AheadBehind(repoDir, remoteRef)
+			if commandInterrupted(divErr) {
+				result.Action = model.ActionResetError
+				result.Error = divErr
+				return result
+			}
 			if divErr == nil && IsDiverged(ahead, behind) {
 				result.Ahead = ahead
 				result.Behind = behind
-				result.ResetFrom, _ = e.Git.ShortRev(repoDir, "HEAD")
-				result.ResetTo, _ = e.Git.ShortRev(repoDir, remoteRef)
+				fromRev, revErr := e.Git.ShortRev(repoDir, "HEAD")
+				if commandInterrupted(revErr) {
+					result.Action = model.ActionResetError
+					result.Error = revErr
+					return result
+				}
+				toRev, revErr := e.Git.ShortRev(repoDir, remoteRef)
+				if commandInterrupted(revErr) {
+					result.Action = model.ActionResetError
+					result.Error = revErr
+					return result
+				}
+				result.ResetFrom = fromRev
+				result.ResetTo = toRev
 				if e.DryRun {
 					result.Action = model.ActionResetPlanned
 					return result
@@ -214,7 +241,12 @@ func (e *Engine) StatusRepo(repo model.RepoInfo) model.RepoResult {
 		result.DirtyFiles = files
 		// Get colorized status output for display; non-fatal if unavailable
 		// since the dirty state is already captured in DirtyFiles.
-		statusOut, _ := e.Git.StatusShort(repoDir)
+		statusOut, err := e.Git.StatusShort(repoDir)
+		if commandInterrupted(err) {
+			result.Action = model.ActionFetchError
+			result.Error = err
+			return result
+		}
 		result.StatusOutput = statusOut
 		return result
 	}

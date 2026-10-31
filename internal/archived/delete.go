@@ -12,6 +12,7 @@ import (
 	"github.com/UnitVectorY-Labs/ghorgsync/internal/config"
 	"github.com/UnitVectorY-Labs/ghorgsync/internal/gitidentity"
 	"github.com/UnitVectorY-Labs/ghorgsync/internal/model"
+	"github.com/UnitVectorY-Labs/ghorgsync/internal/sync"
 )
 
 // Path permits only an immediate, visible child of the sync root.
@@ -27,11 +28,11 @@ func MatchRemote(remote, expected string) bool {
 	return gitidentity.MatchRemote(remote, expected)
 }
 
-func git(dir string, args ...string) (string, error) {
+func git(dir string, options sync.GitOptions, args ...string) (string, error) {
 	cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
 	// Status must not refresh the index during a dry run.
 	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "GIT_OPTIONAL_LOCKS=0", "GIT_NO_REPLACE_OBJECTS=1")
-	out, err := cmd.Output()
+	out, err := sync.RunCommand(cmd, false, options)
 	if err != nil {
 		return "", fmt.Errorf("git %s failed: %w", strings.Join(args, " "), err)
 	}
@@ -53,7 +54,11 @@ func directory(path string) (os.FileInfo, error) {
 // local content and unpublished history.
 // Fetching into a temporary bare repository verifies current GitHub branches
 // without changing the candidate's refs, index, config, or working tree.
-func Check(root string, repo model.RepoInfo, force bool) (os.FileInfo, error) {
+func Check(root string, repo model.RepoInfo, force bool, options ...sync.GitOptions) (os.FileInfo, error) {
+	var opts sync.GitOptions
+	if len(options) > 0 {
+		opts = options[0]
+	}
 	if !repo.IsArchived {
 		return nil, fmt.Errorf("repository is not archived")
 	}
@@ -68,7 +73,7 @@ func Check(root string, repo model.RepoInfo, force bool) (os.FileInfo, error) {
 	if _, err := directory(filepath.Join(path, ".git")); err != nil {
 		return nil, fmt.Errorf("worktrees and nonstandard git directories are not eligible: %w", err)
 	}
-	top, err := git(path, "rev-parse", "--show-toplevel")
+	top, err := git(path, opts, "rev-parse", "--show-toplevel")
 	if err != nil {
 		return nil, err
 	}
@@ -76,7 +81,7 @@ func Check(root string, repo model.RepoInfo, force bool) (os.FileInfo, error) {
 	if err != nil || top != actual {
 		return nil, fmt.Errorf("unexpected repository root")
 	}
-	remote, err := git(path, "remote", "get-url", "origin")
+	remote, err := git(path, opts, "remote", "get-url", "origin")
 	if err != nil {
 		return nil, err
 	}
@@ -95,7 +100,7 @@ func Check(root string, repo model.RepoInfo, force bool) (os.FileInfo, error) {
 	if _, err := os.Lstat(filepath.Join(path, ".git", "modules")); !os.IsNotExist(err) {
 		return nil, &RetainedError{Reason: "submodule data present; use --force to delete local content"}
 	}
-	if err := inspectContent(path); err != nil {
+	if err := inspectContent(path, opts); err != nil {
 		return nil, err
 	}
 	// Fetch only from the API-provided URL, never from local remote configuration.
@@ -104,10 +109,10 @@ func Check(root string, repo model.RepoInfo, force bool) (os.FileInfo, error) {
 		return nil, err
 	}
 	defer os.RemoveAll(temp)
-	if _, err := git(temp, "init", "--bare", "--quiet"); err != nil {
+	if _, err := git(temp, opts, "init", "--bare", "--quiet"); err != nil {
 		return nil, err
 	}
-	if _, err := git(temp, "fetch", "--quiet", "--no-tags", repo.CloneURL, "+refs/heads/*:refs/remotes/github/*"); err != nil {
+	if _, err := git(temp, opts, "fetch", "--progress", "--no-tags", repo.CloneURL, "+refs/heads/*:refs/remotes/github/*"); err != nil {
 		return nil, err
 	}
 	// Read local objects through alternates, but compare against freshly fetched refs only.
@@ -115,7 +120,7 @@ func Check(root string, repo model.RepoInfo, force bool) (os.FileInfo, error) {
 	if err := os.WriteFile(filepath.Join(temp, "objects", "info", "alternates"), []byte(objects+"\n"), 0600); err != nil {
 		return nil, err
 	}
-	commits, err := git(path, "rev-list", "--all", "--reflog", "HEAD")
+	commits, err := git(path, opts, "rev-list", "--all", "--reflog", "HEAD")
 	if err != nil {
 		return nil, err
 	}
@@ -125,7 +130,7 @@ func Check(root string, repo model.RepoInfo, force bool) (os.FileInfo, error) {
 	cmd := exec.Command("git", "-C", temp, "rev-list", "--stdin", "--not", "--remotes=github")
 	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "GIT_NO_REPLACE_OBJECTS=1")
 	cmd.Stdin = strings.NewReader(commits + "\n")
-	out, err := cmd.Output()
+	out, err := sync.RunCommand(cmd, false, opts)
 	if err != nil {
 		return nil, fmt.Errorf("cannot verify local history: %w", err)
 	}
@@ -133,7 +138,7 @@ func Check(root string, repo model.RepoInfo, force bool) (os.FileInfo, error) {
 		return nil, &RetainedError{Reason: "local-only history (including stashes and reflogs) is not reachable from GitHub branches; inspect git stash list and git log --all --reflog --not --remotes=origin"}
 	}
 	// Network verification can take time; inspect local content again afterward.
-	if err := inspectContent(path); err != nil {
+	if err := inspectContent(path, opts); err != nil {
 		return nil, err
 	}
 	current, err := directory(path)
@@ -147,8 +152,8 @@ func Check(root string, repo model.RepoInfo, force bool) (os.FileInfo, error) {
 }
 
 // Remove rechecks eligibility and rejects directory replacement.
-func Remove(root string, repo model.RepoInfo, planned os.FileInfo, force bool) error {
-	current, err := Check(root, repo, force)
+func Remove(root string, repo model.RepoInfo, planned os.FileInfo, force bool, options ...sync.GitOptions) error {
+	current, err := Check(root, repo, force, options...)
 	if err != nil {
 		return err
 	}
@@ -195,16 +200,16 @@ func Candidate(repo model.RepoInfo, cfg *config.Config) bool {
 		((repo.IsPrivate && cfg.ShouldIncludePrivate()) || (!repo.IsPrivate && cfg.ShouldIncludePublic()))
 }
 
-func inspectContent(path string) error {
-	flags, err := git(path, "ls-files", "-v")
+func inspectContent(path string, options sync.GitOptions) error {
+	flags, err := git(path, options, "ls-files", "-v")
 	if err != nil {
 		return err
 	}
-	status, err := git(path, "status", "--porcelain=v1", "--untracked-files=all", "--ignored", "--ignore-submodules=none")
+	status, err := git(path, options, "status", "--porcelain=v1", "--untracked-files=all", "--ignored", "--ignore-submodules=none")
 	if err != nil {
 		return err
 	}
-	index, err := git(path, "ls-files", "--stage")
+	index, err := git(path, options, "ls-files", "--stage")
 	if err != nil {
 		return err
 	}

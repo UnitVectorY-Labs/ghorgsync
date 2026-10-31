@@ -1,6 +1,8 @@
 package archived
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -9,6 +11,7 @@ import (
 
 	"github.com/UnitVectorY-Labs/ghorgsync/internal/config"
 	"github.com/UnitVectorY-Labs/ghorgsync/internal/model"
+	"github.com/UnitVectorY-Labs/ghorgsync/internal/sync"
 )
 
 func TestPath(t *testing.T) {
@@ -149,5 +152,22 @@ func TestForcePreservesEligibilityAndPathGuards(t *testing.T) {
 	}
 	if _, err := Check(root, model.RepoInfo{Name: "worktree", IsArchived: true}, true); err == nil {
 		t.Fatal("force accepted worktree")
+	}
+}
+
+func TestCheckRespectsCanceledContext(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "archived-repo", ".git"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, err := Check(root, model.RepoInfo{
+		Name:       "archived-repo",
+		IsArchived: true,
+		CloneURL:   "https://github.com/acme/archived-repo.git",
+	}, false, sync.GitOptions{Context: ctx})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled, got %v", err)
 	}
 }
