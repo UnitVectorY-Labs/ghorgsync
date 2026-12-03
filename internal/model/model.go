@@ -19,6 +19,7 @@ const (
 	ClassUnknown                                       // No matching repo (included or excluded)
 	ClassExcludedButPresent                            // Matches an excluded repo name/pattern
 	ClassCollision                                     // Path exists but is not a valid clone
+	ClassWorkspace                                     // Linked git worktree of a managed repo in the same folder
 )
 
 // String returns a human-readable name for the classification.
@@ -32,6 +33,8 @@ func (c LocalClassification) String() string {
 		return "excluded-but-present"
 	case ClassCollision:
 		return "collision"
+	case ClassWorkspace:
+		return "workspace"
 	default:
 		return "unknown"
 	}
@@ -125,6 +128,7 @@ type Summary struct {
 	BranchDrift        int
 	UnknownFolders     int
 	ExcludedButPresent int
+	Workspaces         int
 	Errors             int
 	Empty              int // repositories that exist on GitHub but have no commits
 }

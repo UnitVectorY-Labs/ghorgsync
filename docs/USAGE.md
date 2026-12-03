@@ -127,7 +127,7 @@ When invoked, **ghorgsync** performs the following steps:
 5. **Scan the local directory**, classify child entries, and report collisions (see [Local Directory Classification](#local-directory-classification)).
 6. **Clone missing repositories**, then clean their ignored content if `--clean` was requested.
 7. **Process existing repositories** (fetch, audit, conditionally checkout and pull), cleaning ignored content after each repository if `--clean` was requested.
-8. **Report remaining findings** (unknown folders, excluded-but-present).
+8. **Report remaining findings** (workspaces, unknown folders, excluded-but-present).
 9. **Print a summary line** with counts.
 
 During the repository clone/process phase, **ghorgsync** shows a live progress bar on TTY output to indicate completion across managed repositories. The progress bar scales to the full terminal width and uses smooth Unicode block characters (▏▎▍▌▋▊▉█) for high-resolution progress feedback. The layout shows the `repo` label and a padded counter on the left, a proportional bar in the center, and a color-coded percentage on the right:
@@ -149,7 +149,7 @@ When invoked with `--clone`, **ghorgsync** runs a streamlined workflow focused e
 **What is skipped** compared to the default workflow:
 
 - Processing existing repositories (fetch, dirty check, checkout, pull) is entirely skipped.
-- Unknown folders and excluded-but-present findings are not reported. Path collisions and unrelated local Git repositories are reported as errors in every mode.
+- Workspaces, unknown folders, and excluded-but-present findings are not reported. Path collisions and unrelated local Git repositories are reported as errors in every mode.
 - The progress bar only covers missing repositories to clone.
 
 This mode is useful when you know a new repository has been added to the organization or user account and you want to quickly pull it down without waiting for every existing repository to be fetched and checked.
@@ -169,7 +169,7 @@ When invoked with `--status`, **ghorgsync** runs a read-only workflow that repor
 
 - No git operations that modify the repository (no fetch, no checkout, no pull).
 - Missing repositories are not cloned.
-- Unknown folders and excluded-but-present findings are not reported. Path collisions and unrelated local Git repositories are reported as errors in every mode.
+- Workspaces, unknown folders, and excluded-but-present findings are not reported. Path collisions and unrelated local Git repositories are reported as errors in every mode.
 - Repositories that are clean and on their default branch produce no output.
 
 For dirty repositories, the output from `git status --short` is displayed, showing staged and unstaged changes with git's native color coding when color is enabled. For repositories on a non-default branch (but otherwise clean), the current and default branches are shown.
@@ -234,7 +234,7 @@ By default, **ghorgsync** only prints:
 
 - **Worker limit:** `workers: N` at startup
 - **Actions taken:** cloned, updated, branch checkout/pull
-- **Findings:** dirty repos, branch drift, unknown folders, excluded-but-present, collisions, errors
+- **Findings:** dirty repos, branch drift, workspaces, unknown folders, excluded-but-present, collisions, errors
 - **Summary line:** counts for all categories
 
 Repositories that are already up to date with no notable events produce no output.
@@ -273,13 +273,13 @@ Color can be disabled by:
 
 | Code | Meaning |
 |---|---|
-| `0` | Command completed successfully, including runs with audit findings (dirty repos, branch drift, unknown folders, missing config dotfile) |
+| `0` | Command completed successfully, including runs with audit findings (dirty repos, branch drift, workspaces, unknown folders, missing config dotfile) |
 | `1` | Invalid argument combinations, configuration errors, authentication/API failures, repository operation or cleanup failures, or collisions reported in any mode |
 | `2` | Invalid flag syntax or unknown flags |
 
-Dirty repositories, branch drift, unknown folders, and protected archived clones are findings rather than command failures. Repository operation errors are counted and cause exit code `1` after other repositories finish.
+Dirty repositories, branch drift, workspaces, unknown folders, and protected archived clones are findings rather than command failures. Repository operation errors are counted and cause exit code `1` after other repositories finish.
 
-In default and clone modes, `total` is the number of included, non-empty GitHub repositories, even when a mode skips some of them. In status mode, `total` counts existing managed repositories checked. Status summaries include `errors`, and all modes include `empty` when nonzero. Dirty repositories take precedence over branch drift in summary counts; their branch difference is still shown in the repository report.
+In default and clone modes, `total` is the number of included, non-empty GitHub repositories, even when a mode skips some of them. In status mode, `total` counts existing managed repositories checked. Status summaries include `errors`, default summaries include `workspaces` when nonzero, and all modes include `empty` when nonzero. Dirty repositories take precedence over branch drift in summary counts; their branch difference is still shown in the repository report.
 
 ## Local Directory Classification
 
@@ -288,9 +288,10 @@ In default and clone modes, `total` is the number of included, non-empty GitHub 
 | Classification | Description |
 |---|---|
 | **Managed** | Corresponds to an included GitHub repository. Cloned if missing; synced/audited if present. |
+| **Workspace** | A linked Git worktree belonging to a managed repository in the same directory. Reported as informational and left untouched (no fetch, checkout, pull, or cleanup). |
 | **Unknown** | A directory that matches neither an included repository nor an archived/name exclusion. Local folders without Git metadata may appear here after visibility or empty-repository filtering. |
 | **Excluded-but-present** | A directory matching an archived repository exclusion or an `exclude_repos` pattern, even if that name is absent from GitHub discovery. The reason is reported; retained unless explicitly eligible for `--delete-archived`. |
-| **Collision** | A managed repo path is a regular file or lacks a `.git` directory (including linked worktrees), or a visible local Git repository is absent from included discovery and archive/name exclusions. Reported and skipped. |
+| **Collision** | A managed repo path is a regular file or lacks a `.git` directory (including linked worktrees occupying a managed repo's path), or a visible local Git repository (including a linked worktree whose parent is not a managed repository in this directory) is absent from included discovery and archive/name exclusions. Reported and skipped. |
 
 {: .highlight }
 Hidden entries (starting with `.`) are skipped during scanning. Included repositories with names that start with a dot are processed normally. Hidden excluded folders are skipped.
@@ -298,6 +299,8 @@ Hidden entries (starting with `.`) are skipped during scanning. Included reposit
 Before processing an existing managed repository in default or status mode, ghorgsync verifies that its origin matches the owner and repository name supplied by GitHub. HTTPS (`https://github.com/OWNER/REPO`), SCP-style SSH (`git@github.com:OWNER/REPO`), and SSH URLs (`ssh://git@github.com/OWNER/REPO`) are accepted, with an optional `.git` suffix and case-insensitive owner/name matching. Custom SSH host aliases, local paths, and other URL forms cannot be verified and are rejected. Mismatch errors identify the expected owner/repository without printing the actual origin URL, which could contain credentials. An `identity-error` leaves the repository untouched, skips cleanup even with `--clean`, and causes exit code `1`. Clone-only mode does not inspect existing managed repositories.
 
 Visible local Git repositories whose folder names are not included in discovery or an explicit archive/name exclusion are reported as collisions and left untouched in all modes. This includes repositories unavailable to the current credentials or omitted by visibility/empty-repository filtering; ghorgsync cannot establish their membership from discovery. Ordinary unknown folders remain warnings. Explicitly excluded repositories remain excluded findings.
+
+An exception is made for **workspaces** (Git linked worktrees) created alongside managed repositories in the same sync directory. A directory is recognized as a workspace when its `.git` file points to `<managed-repo>/.git/worktrees/<id>` for a managed repository present in the same folder and that worktree metadata directory's `gitdir` file points back to the workspace's `.git` file. Recognized workspaces are reported in default mode as `folder <name> [workspace: <managed-repo>]`, counted in `workspaces: N` when nonzero, left completely untouched, and do not cause errors or exit code `1`. Linked worktrees belonging to external, unmanaged, or excluded repositories, as well as stale or invalid `.git` files, remain collisions.
 
 ## Archived Repositories
 

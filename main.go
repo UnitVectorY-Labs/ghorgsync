@@ -308,6 +308,7 @@ func run() (exitCode int) {
 		// Default mode: full sync
 		summary.UnknownFolders = len(scanResult.Unknown)
 		summary.ExcludedButPresent = len(scanResult.ExcludedButPresent)
+		summary.Workspaces = len(scanResult.Workspaces)
 
 		repoWorkTotal := len(scanResult.ManagedMissing) + len(scanResult.ManagedFound)
 		printer.StartRepoProgress(repoWorkTotal)
@@ -330,6 +331,11 @@ func run() (exitCode int) {
 		})
 
 		printer.FinishRepoProgress()
+
+		// Report workspaces (linked git worktrees of managed repos)
+		for _, entry := range scanResult.Workspaces {
+			printer.Workspace(entry.Name, entry.Detail)
+		}
 
 		// Report unknown folders
 		for _, entry := range scanResult.Unknown {
@@ -382,6 +388,7 @@ func run() (exitCode int) {
 		summary.ExcludedButPresent,
 		summary.Errors,
 		summary.Empty,
+		summary.Workspaces,
 	)
 	return operationalExitCode(summary.Errors)
 }

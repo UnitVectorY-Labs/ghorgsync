@@ -230,6 +230,19 @@ A folder named like an included repository whose origin points to a different ow
 
 Both cases increment `errors` and cause exit code `1`. Explicit archive/name exclusions remain retained findings.
 
+### Workspace (Linked Worktree)
+
+When a linked Git worktree for a managed repository in the same directory exists alongside the repositories, it is flagged as a workspace and left untouched without incrementing `errors`:
+
+```
+  folder api-service-feature [workspace: api-service]
+
+Summary:
+  total: 5 | cloned: 0 | updated: 0 | dirty: 0 | branch-drift: 0 | unknown: 0 | excluded-but-present: 0 | errors: 0 | workspaces: 1
+```
+
+Worktrees whose parent repository is outside the sync directory or not a managed repository remain reported as collisions.
+
 ### Excluded-but-Present Warning
 
 When a directory exists locally for a repository that is excluded by configuration:
