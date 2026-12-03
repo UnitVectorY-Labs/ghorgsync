@@ -11,6 +11,7 @@ func TestLocalClassificationString(t *testing.T) {
 		{ClassUnknown, "unknown"},
 		{ClassExcludedButPresent, "excluded-but-present"},
 		{ClassCollision, "collision"},
+		{ClassWorkspace, "workspace"},
 		{LocalClassification(99), "unknown"},
 	}
 	for _, tt := range tests {

@@ -438,6 +438,20 @@ func (p *Printer) UnknownFolder(name string) {
 	})
 }
 
+// Workspace prints a recognized linked git worktree finding.
+func (p *Printer) Workspace(name, parentRepo string) {
+	label := "[workspace]"
+	if parentRepo != "" {
+		label = "[workspace: " + parentRepo + "]"
+	}
+	p.withProgressSuspended(func() {
+		fmt.Printf("  %s %s %s\n",
+			p.colorize(magenta, "folder"),
+			p.colorize(bold, name),
+			p.colorize(cyan, label))
+	})
+}
+
 // ExcludedButPresent prints an excluded-but-present finding.
 func (p *Printer) ExcludedButPresent(name string) {
 	p.withProgressSuspended(func() {
@@ -544,7 +558,7 @@ type DirtyFileInfo struct {
 }
 
 // Summary prints the final summary block.
-func (p *Printer) Summary(total, cloned, updated, dirty, branchDrift, unknown, excluded, errors, empty int) {
+func (p *Printer) Summary(total, cloned, updated, dirty, branchDrift, unknown, excluded, errors, empty, workspaces int) {
 	p.withProgressSuspended(func() {
 		fmt.Println()
 		fmt.Println(p.colorize(bold, "Summary:"))
@@ -587,6 +601,9 @@ func (p *Printer) Summary(total, cloned, updated, dirty, branchDrift, unknown, e
 			parts = append(parts, p.colorize(red, fmt.Sprintf("errors: %d", errors)))
 		} else {
 			parts = append(parts, fmt.Sprintf("errors: %d", errors))
+		}
+		if workspaces > 0 {
+			parts = append(parts, p.colorize(cyan, fmt.Sprintf("workspaces: %d", workspaces)))
 		}
 		if empty > 0 {
 			parts = append(parts, p.colorize(yellow, fmt.Sprintf("empty: %d", empty)))

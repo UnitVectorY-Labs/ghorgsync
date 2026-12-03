@@ -4,10 +4,13 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/UnitVectorY-Labs/ghorgsync/internal/config"
 	"github.com/UnitVectorY-Labs/ghorgsync/internal/model"
 )
+
+const maxGitFileSize = 4096
 
 // ScanResult holds the result of scanning the local directory.
 type ScanResult struct {
@@ -21,6 +24,8 @@ type ScanResult struct {
 	Unknown []model.LocalEntry
 	// ExcludedButPresent are directories matching excluded repos
 	ExcludedButPresent []model.LocalEntry
+	// Workspaces are linked git worktrees belonging to a managed repo in this folder
+	Workspaces []model.LocalEntry
 }
 
 // ScanDirectory scans the given directory and classifies each immediate child entry.
@@ -45,7 +50,11 @@ func ScanDirectory(dir string, includedRepos []model.RepoInfo, excludedNames []s
 
 	result := &ScanResult{}
 	localDirs := make(map[string]bool)
+	managedFoundSet := make(map[string]bool)
+	var unmatchedDirs []string
 
+	// Pass 1: classify managed and excluded entries so managedFoundSet is complete
+	// before inspecting candidate linked worktrees (independent of entry sort order).
 	for _, entry := range entries {
 		name := entry.Name()
 		// Skip hidden files/directories (starting with .) unless they are a managed repo
@@ -82,10 +91,24 @@ func ScanDirectory(dir string, includedRepos []model.RepoInfo, excludedNames []s
 				continue
 			}
 			result.ManagedFound = append(result.ManagedFound, name)
+			managedFoundSet[name] = true
 		} else if excludedSet[name] || cfg.IsExcluded(name) {
 			result.ExcludedButPresent = append(result.ExcludedButPresent, model.LocalEntry{
 				Name:           name,
 				Classification: model.ClassExcludedButPresent,
+			})
+		} else {
+			unmatchedDirs = append(unmatchedDirs, name)
+		}
+	}
+
+	// Pass 2: classify remaining directories as workspaces, collisions, or unknown folders.
+	for _, name := range unmatchedDirs {
+		if parentRepo, ok := detectLinkedWorktree(dir, name, managedFoundSet); ok {
+			result.Workspaces = append(result.Workspaces, model.LocalEntry{
+				Name:           name,
+				Classification: model.ClassWorkspace,
+				Detail:         parentRepo,
 			})
 		} else if _, err := os.Lstat(filepath.Join(dir, name, ".git")); err == nil {
 			result.Collisions = append(result.Collisions, model.LocalEntry{
@@ -118,4 +141,93 @@ func ScanDirectory(dir string, includedRepos []model.RepoInfo, excludedNames []s
 	}
 
 	return result, nil
+}
+
+// detectLinkedWorktree checks whether rootDir/entryName is a linked git worktree
+// belonging to a managed repository in rootDir. If valid, it returns the parent
+// repository name and true.
+func detectLinkedWorktree(rootDir, entryName string, managedRepos map[string]bool) (string, bool) {
+	if len(managedRepos) == 0 {
+		return "", false
+	}
+
+	entryDir := filepath.Join(rootDir, entryName)
+	dotGitPath := filepath.Join(entryDir, ".git")
+	info, err := os.Lstat(dotGitPath)
+	if err != nil || !info.Mode().IsRegular() || info.Size() > maxGitFileSize {
+		return "", false
+	}
+
+	raw, err := os.ReadFile(dotGitPath)
+	if err != nil {
+		return "", false
+	}
+	line := strings.TrimSpace(string(raw))
+	if !strings.HasPrefix(line, "gitdir:") {
+		return "", false
+	}
+	target := strings.TrimSpace(strings.TrimPrefix(line, "gitdir:"))
+	if target == "" || strings.ContainsAny(target, "\r\n") {
+		return "", false
+	}
+	if !filepath.IsAbs(target) {
+		target = filepath.Join(entryDir, target)
+	}
+	target = filepath.Clean(target)
+
+	targetInfo, err := os.Stat(target)
+	if err != nil || !targetInfo.IsDir() {
+		return "", false
+	}
+
+	realRoot, err := filepath.EvalSymlinks(rootDir)
+	if err != nil {
+		return "", false
+	}
+	realTarget, err := filepath.EvalSymlinks(target)
+	if err != nil {
+		return "", false
+	}
+	realDotGit, err := filepath.EvalSymlinks(dotGitPath)
+	if err != nil {
+		return "", false
+	}
+
+	rel, err := filepath.Rel(realRoot, realTarget)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", false
+	}
+	parts := strings.Split(filepath.ToSlash(rel), "/")
+	if len(parts) != 4 || parts[1] != ".git" || parts[2] != "worktrees" || parts[3] == "" || parts[3] == "." || parts[3] == ".." {
+		return "", false
+	}
+
+	parentRepo := parts[0]
+	if !managedRepos[parentRepo] {
+		return "", false
+	}
+
+	// Verify the parent repository's worktree metadata points back to this worktree's .git file.
+	backPtrPath := filepath.Join(realTarget, "gitdir")
+	backInfo, err := os.Lstat(backPtrPath)
+	if err != nil || !backInfo.Mode().IsRegular() || backInfo.Size() > maxGitFileSize {
+		return "", false
+	}
+	backRaw, err := os.ReadFile(backPtrPath)
+	if err != nil {
+		return "", false
+	}
+	backTarget := strings.TrimSpace(string(backRaw))
+	if backTarget == "" || strings.ContainsAny(backTarget, "\r\n") {
+		return "", false
+	}
+	if !filepath.IsAbs(backTarget) {
+		backTarget = filepath.Join(realTarget, backTarget)
+	}
+	realBackTarget, err := filepath.EvalSymlinks(filepath.Clean(backTarget))
+	if err != nil || realBackTarget != realDotGit {
+		return "", false
+	}
+
+	return parentRepo, true
 }

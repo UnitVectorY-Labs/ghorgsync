@@ -7,7 +7,7 @@ import (
 )
 
 func TestFormatSummaryLine(t *testing.T) {
-	line := FormatSummaryLine(10, 2, 3, 1, 1, 2, 1, 0, 0)
+	line := FormatSummaryLine(10, 2, 3, 1, 1, 2, 1, 0, 0, 0)
 	if !strings.Contains(line, "total: 10") {
 		t.Error("should contain total")
 	}
@@ -23,23 +23,37 @@ func TestFormatSummaryLine(t *testing.T) {
 }
 
 func TestFormatSummaryLine_AllZeros(t *testing.T) {
-	line := FormatSummaryLine(0, 0, 0, 0, 0, 0, 0, 0, 0)
+	line := FormatSummaryLine(0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
 	if !strings.Contains(line, "total: 0") {
 		t.Error("should contain total: 0")
 	}
 }
 
 func TestFormatSummaryLine_WithEmpty(t *testing.T) {
-	line := FormatSummaryLine(10, 2, 3, 1, 1, 2, 1, 0, 3)
+	line := FormatSummaryLine(10, 2, 3, 1, 1, 2, 1, 0, 3, 0)
 	if !strings.Contains(line, "empty: 3") {
 		t.Error("should contain empty: 3")
 	}
 }
 
 func TestFormatSummaryLine_NoEmptyWhenZero(t *testing.T) {
-	line := FormatSummaryLine(10, 2, 3, 1, 1, 2, 1, 0, 0)
+	line := FormatSummaryLine(10, 2, 3, 1, 1, 2, 1, 0, 0, 0)
 	if strings.Contains(line, "empty") {
 		t.Error("should not contain empty when count is 0")
+	}
+}
+
+func TestFormatSummaryLine_WithWorkspaces(t *testing.T) {
+	line := FormatSummaryLine(10, 2, 3, 1, 1, 2, 1, 0, 0, 2)
+	if !strings.Contains(line, "workspaces: 2") {
+		t.Errorf("should contain workspaces: 2, got %q", line)
+	}
+}
+
+func TestFormatSummaryLine_NoWorkspacesWhenZero(t *testing.T) {
+	line := FormatSummaryLine(10, 2, 3, 1, 1, 2, 1, 0, 0, 0)
+	if strings.Contains(line, "workspaces") {
+		t.Errorf("should not contain workspaces when count is 0, got %q", line)
 	}
 }
 
@@ -89,6 +103,38 @@ func TestStatusOutputColorAndErrorSummary(t *testing.T) {
 				t.Errorf("unexpected color output: %q", out)
 			}
 			for _, want := range []string{"app.go", "default: main", "total: 2", "errors: 1", "empty: 3"} {
+				if !strings.Contains(out, want) {
+					t.Errorf("output missing %q: %q", want, out)
+				}
+			}
+		})
+	}
+}
+
+func TestWorkspaceOutputAndSummary(t *testing.T) {
+	for _, color := range []bool{false, true} {
+		t.Run(map[bool]string{false: "plain", true: "color"}[color], func(t *testing.T) {
+			file, err := os.CreateTemp(t.TempDir(), "output")
+			if err != nil {
+				t.Fatal(err)
+			}
+			original := os.Stdout
+			os.Stdout = file
+			defer func() { os.Stdout = original; file.Close() }()
+
+			p := NewPrinter(color, 0, true)
+			p.Workspace("my-repo-agent", "my-repo")
+			p.Summary(5, 0, 0, 0, 0, 0, 0, 0, 0, 1)
+
+			data, err := os.ReadFile(file.Name())
+			if err != nil {
+				t.Fatal(err)
+			}
+			out := string(data)
+			if strings.Contains(out, "\x1b[") != color {
+				t.Errorf("unexpected color output: %q", out)
+			}
+			for _, want := range []string{"folder", "my-repo-agent", "[workspace: my-repo]", "workspaces: 1", "errors: 0"} {
 				if !strings.Contains(out, want) {
 					t.Errorf("output missing %q: %q", want, out)
 				}
