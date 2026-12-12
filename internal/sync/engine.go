@@ -9,9 +9,11 @@ import (
 
 // Engine orchestrates per-repo sync operations.
 type Engine struct {
-	Git     GitRunner
-	BaseDir string
-	Verbose bool
+	Git           GitRunner
+	BaseDir       string
+	Verbose       bool
+	ResetDiverged bool
+	DryRun        bool
 }
 
 // NewEngine creates a new sync engine.
@@ -120,6 +122,33 @@ func (e *Engine) ProcessRepo(repo model.RepoInfo) model.RepoResult {
 	// Pull with ff-only
 	changed, err := e.Git.PullFF(repoDir)
 	if err != nil {
+		if e.ResetDiverged {
+			remoteRef := "origin/" + repo.DefaultBranch
+			ahead, behind, divErr := e.Git.AheadBehind(repoDir, remoteRef)
+			if divErr == nil && IsDiverged(ahead, behind) {
+				result.Ahead = ahead
+				result.Behind = behind
+				result.ResetFrom, _ = e.Git.ShortRev(repoDir, "HEAD")
+				result.ResetTo, _ = e.Git.ShortRev(repoDir, remoteRef)
+				if e.DryRun {
+					result.Action = model.ActionResetPlanned
+					return result
+				}
+				if resetErr := e.Git.ResetHard(repoDir, remoteRef); resetErr != nil {
+					result.Action = model.ActionResetError
+					result.Error = resetErr
+					return result
+				}
+				result.Updated = true
+				if subErr := e.Git.SubmoduleUpdate(repoDir); subErr != nil {
+					result.Action = model.ActionSubmoduleError
+					result.Error = fmt.Errorf("reset completed; updating submodules: %w", subErr)
+					return result
+				}
+				result.Action = model.ActionReset
+				return result
+			}
+		}
 		result.Action = model.ActionPullError
 		result.Error = err
 		return result

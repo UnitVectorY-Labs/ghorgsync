@@ -36,6 +36,9 @@ func TestRepoActionString(t *testing.T) {
 		{ActionFetchError, "fetch-error"},
 		{ActionCheckoutError, "checkout-error"},
 		{ActionPullError, "pull-error"},
+		{ActionReset, "reset"},
+		{ActionResetPlanned, "would-reset"},
+		{ActionResetError, "reset-error"},
 		{ActionSubmoduleError, "submodule-error"},
 		{RepoAction(99), "unknown"},
 	}

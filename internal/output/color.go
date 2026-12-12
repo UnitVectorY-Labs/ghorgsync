@@ -348,6 +348,40 @@ func (p *Printer) RepoBranchDrift(name, fromBranch, toBranch string, updated boo
 	})
 }
 
+// RepoReset prints a diverged default branch reset or dry-run preview.
+func (p *Printer) RepoReset(name, branch, fromRev, toRev string, ahead, behind int, branchDrift, dryRun bool) {
+	revDetail := ""
+	if fromRev != "" && toRev != "" {
+		revDetail = " " + fromRev + " -> " + toRev
+	}
+	counts := fmt.Sprintf(" (ahead %d, behind %d)", ahead, behind)
+
+	var label string
+	color := green
+	if dryRun {
+		color = yellow
+		if branchDrift {
+			label = fmt.Sprintf("[branch-drift: checked out %s, would-reset%s%s (dry-run)]", branch, revDetail, counts)
+		} else {
+			label = fmt.Sprintf("[would-reset: %s%s%s (dry-run)]", branch, revDetail, counts)
+		}
+	} else {
+		if branchDrift {
+			color = yellow
+			label = fmt.Sprintf("[branch-drift: checked out %s, reset%s%s]", branch, revDetail, counts)
+		} else {
+			label = fmt.Sprintf("[reset: %s%s%s]", branch, revDetail, counts)
+		}
+	}
+
+	p.withProgressSuspended(func() {
+		fmt.Printf("  %s %s %s\n",
+			p.colorize(cyan, "repo"),
+			p.colorize(bold, name),
+			p.colorize(color, label))
+	})
+}
+
 // RepoDirty prints a dirty repo finding.
 func (p *Printer) RepoDirty(name, currentBranch, defaultBranch string, files []DirtyFileInfo, additions, deletions int) {
 	branchInfo := currentBranch
