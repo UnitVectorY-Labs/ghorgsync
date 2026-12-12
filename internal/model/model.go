@@ -54,6 +54,9 @@ const (
 	ActionFetchError                // Fetch failed
 	ActionCheckoutError             // Checkout failed
 	ActionPullError                 // Pull failed
+	ActionReset                     // Diverged default branch was reset to origin
+	ActionResetPlanned              // Diverged default branch would be reset (dry-run)
+	ActionResetError                // Reset of diverged default branch failed
 	ActionSubmoduleError            // Submodule update failed
 	ActionIdentityError             // Origin does not match GitHub metadata
 )
@@ -81,6 +84,12 @@ func (a RepoAction) String() string {
 		return "checkout-error"
 	case ActionPullError:
 		return "pull-error"
+	case ActionReset:
+		return "reset"
+	case ActionResetPlanned:
+		return "would-reset"
+	case ActionResetError:
+		return "reset-error"
 	case ActionIdentityError:
 		return "identity-error"
 	case ActionSubmoduleError:
@@ -108,7 +117,11 @@ type RepoResult struct {
 	Additions     int
 	Deletions     int
 	BranchDrift   bool   // true if current != default branch at start
-	Updated       bool   // true if pull brought new changes
+	Updated       bool   // true if pull or reset brought new changes
+	ResetFrom     string // short SHA of local HEAD before reset
+	ResetTo       string // short SHA of origin/<default> target
+	Ahead         int    // commits local HEAD is ahead of origin/<default>
+	Behind        int    // commits local HEAD is behind origin/<default>
 	StatusOutput  string // colorized git status --short output (used by --status mode)
 }
 

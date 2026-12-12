@@ -59,7 +59,8 @@ func printUsage(w io.Writer, flags *flag.FlagSet) {
 	fmt.Fprintln(w, "Requires a YAML dotfile named after the executable (normally .ghorgsync).")
 	fmt.Fprintln(w, "\nDefault: clone missing repositories; fetch existing repositories and only")
 	fmt.Fprintln(w, "checkout/pull when clean. --clone only clones; --status only reads local state.")
-	fmt.Fprintln(w, "\nRemoval requires --clean or --delete-archived. --dry-run previews removal;")
+	fmt.Fprintln(w, "\nRemoval requires --clean or --delete-archived. --reset-diverged resets clean")
+	fmt.Fprintln(w, "diverged default branches to match origin. --dry-run previews these actions;")
 	fmt.Fprintln(w, "normal sync still runs. --force overrides archived content/history protection.")
 	fmt.Fprintln(w, "\nUse -h or --help for help; --version prints build information.")
 	fmt.Fprintln(w, "\nFlags (single or double hyphens are accepted):")
@@ -101,29 +102,17 @@ func run() (exitCode int) {
 	statusFlag := flag.Bool("status", false, "Show status of repositories (dirty repos and branch drift only)")
 	deleteArchivedFlag := flag.Bool("delete-archived", false, "Delete eligible local clones excluded because they are archived (non-interactive)")
 	cleanFlag := flag.Bool("clean", false, "Remove git-ignored files and directories after syncing (non-interactive)")
+	resetDivergedFlag := flag.Bool("reset-diverged", false, "Reset clean local default branches that have diverged from origin to match the remote default branch (non-interactive)")
 	forceFlag := flag.Bool("force", false, "With --delete-archived, delete despite local content or unpublished history (also accepted with --clean for compatibility)")
-	dryRunFlag := flag.Bool("dry-run", false, "With --clean or --delete-archived, preview removal without deleting anything")
+	dryRunFlag := flag.Bool("dry-run", false, "With --clean, --delete-archived, or --reset-diverged, preview actions without modifying files or refs")
 	flag.Parse()
 	if flag.NArg() > 0 {
 		fmt.Fprintf(os.Stderr, "error: unexpected positional argument %q; usage: ghorgsync [flags]\n", flag.Arg(0))
 		return 1
 	}
 
-	if err := validateDeletionFlags(*deleteArchivedFlag, *cloneOnlyFlag, *statusFlag, *cleanFlag); err != nil {
+	if err := validateFlags(*cloneOnlyFlag, *statusFlag, *cleanFlag, *deleteArchivedFlag, *resetDivergedFlag, *forceFlag, *dryRunFlag); err != nil {
 		fmt.Fprintln(os.Stderr, "error:", err)
-		return 1
-	}
-	// Mode flags are mutually exclusive
-	if *cloneOnlyFlag && *statusFlag {
-		fmt.Fprintln(os.Stderr, "error: --clone and --status are mutually exclusive")
-		return 1
-	}
-	if (*forceFlag || *dryRunFlag) && !*cleanFlag && !*deleteArchivedFlag {
-		fmt.Fprintln(os.Stderr, "error: --force and --dry-run require --clean or --delete-archived")
-		return 1
-	}
-	if *cleanFlag && (*cloneOnlyFlag || *statusFlag) {
-		fmt.Fprintln(os.Stderr, "error: --clean is only available with the default sync mode")
 		return 1
 	}
 
@@ -275,7 +264,7 @@ func run() (exitCode int) {
 		// Clone-only mode: only clone missing repos, skip everything else
 		printer.StartRepoProgress(len(scanResult.ManagedMissing))
 
-		runRepoWorkers(scanResult.ManagedMissing, repoMap, workerCount, dir, int(verbosity), printer, (*sync.Engine).CloneRepo, func(result model.RepoResult) {
+		runRepoWorkers(scanResult.ManagedMissing, repoMap, workerCount, dir, int(verbosity), false, false, printer, (*sync.Engine).CloneRepo, func(result model.RepoResult) {
 			handleResult(printer, result, &summary)
 			printer.AdvanceRepoProgress()
 		})
@@ -285,7 +274,7 @@ func run() (exitCode int) {
 		// Status mode: read-only check of existing repos
 		printer.StartRepoProgress(len(scanResult.ManagedFound))
 
-		runRepoWorkers(scanResult.ManagedFound, repoMap, workerCount, dir, int(verbosity), printer, (*sync.Engine).StatusRepo, func(result model.RepoResult) {
+		runRepoWorkers(scanResult.ManagedFound, repoMap, workerCount, dir, int(verbosity), false, false, printer, (*sync.Engine).StatusRepo, func(result model.RepoResult) {
 			switch result.Action {
 			case model.ActionDirty:
 				printer.RepoStatusDirty(result.Name, result.CurrentBranch, result.DefaultBranch, result.StatusOutput)
@@ -313,7 +302,7 @@ func run() (exitCode int) {
 		repoWorkTotal := len(scanResult.ManagedMissing) + len(scanResult.ManagedFound)
 		printer.StartRepoProgress(repoWorkTotal)
 		// Clone missing repos
-		runRepoWorkers(scanResult.ManagedMissing, repoMap, workerCount, dir, int(verbosity), printer, (*sync.Engine).CloneRepo, func(result model.RepoResult) {
+		runRepoWorkers(scanResult.ManagedMissing, repoMap, workerCount, dir, int(verbosity), false, false, printer, (*sync.Engine).CloneRepo, func(result model.RepoResult) {
 			handleResult(printer, result, &summary)
 			if *cleanFlag && result.Action == model.ActionCloned {
 				cleanRepoIgnoredContent(eng, dir, result.Name, printer, *dryRunFlag, &summary)
@@ -322,7 +311,7 @@ func run() (exitCode int) {
 		})
 
 		// Process existing repos
-		runRepoWorkers(scanResult.ManagedFound, repoMap, workerCount, dir, int(verbosity), printer, (*sync.Engine).ProcessRepo, func(result model.RepoResult) {
+		runRepoWorkers(scanResult.ManagedFound, repoMap, workerCount, dir, int(verbosity), *resetDivergedFlag, *dryRunFlag, printer, (*sync.Engine).ProcessRepo, func(result model.RepoResult) {
 			handleResult(printer, result, &summary)
 			if *cleanFlag && result.Action != model.ActionIdentityError {
 				cleanRepoIgnoredContent(eng, dir, result.Name, printer, *dryRunFlag, &summary)
@@ -395,7 +384,7 @@ func run() (exitCode int) {
 
 // Each repository gets its own diagnostics context. Only the serial consumer
 // updates summaries; the printer serializes worker diagnostics with results.
-func runRepoWorkers(names []string, repos map[string]model.RepoInfo, workerCount int, baseDir string, verbosity int, printer *output.Printer, operation func(*sync.Engine, model.RepoInfo) model.RepoResult, consume func(model.RepoResult)) {
+func runRepoWorkers(names []string, repos map[string]model.RepoInfo, workerCount int, baseDir string, verbosity int, resetDiverged, dryRun bool, printer *output.Printer, operation func(*sync.Engine, model.RepoInfo) model.RepoResult, consume func(model.RepoResult)) {
 	sync.RunWorkers(names, workerCount, func(name string) model.RepoResult {
 		logf := func(format string, args ...any) {
 			printer.Verbose("repo %s: %s", name, fmt.Sprintf(format, args...))
@@ -404,6 +393,8 @@ func runRepoWorkers(names []string, repos map[string]model.RepoInfo, workerCount
 			printer.Trace("repo %s: %s", name, fmt.Sprintf(format, args...))
 		}
 		eng := sync.NewEngine(baseDir, verbosity, logf, tracef)
+		eng.ResetDiverged = resetDiverged
+		eng.DryRun = dryRun
 		started := time.Now()
 		result := operation(eng, repos[name])
 		logf("completed in %s", time.Since(started).Round(time.Millisecond))
@@ -486,15 +477,48 @@ func handleResult(printer *output.Printer, result model.RepoResult, summary *mod
 			summary.Updated++
 		}
 		summary.BranchDrift++
+	case model.ActionReset:
+		printer.RepoReset(result.Name, result.DefaultBranch, result.ResetFrom, result.ResetTo, result.Ahead, result.Behind, result.BranchDrift, false)
+		summary.Updated++
+		if result.BranchDrift {
+			summary.BranchDrift++
+		}
+	case model.ActionResetPlanned:
+		printer.RepoReset(result.Name, result.DefaultBranch, result.ResetFrom, result.ResetTo, result.Ahead, result.Behind, result.BranchDrift, true)
+		if result.BranchDrift {
+			summary.BranchDrift++
+		}
 	case model.ActionAlreadyCurrent:
 		printer.Verbose("%s is already up to date", result.Name)
-	case model.ActionCloneError, model.ActionFetchError, model.ActionCheckoutError, model.ActionPullError, model.ActionSubmoduleError, model.ActionIdentityError:
+	case model.ActionCloneError, model.ActionFetchError, model.ActionCheckoutError, model.ActionPullError, model.ActionResetError, model.ActionSubmoduleError, model.ActionIdentityError:
 		if result.Updated {
 			summary.Updated++
 		}
 		printer.RepoError(result.Name, result.Action.String(), result.Error)
 		summary.Errors++
 	}
+}
+
+func validateFlags(clone, status, clean, deleteArchived, resetDiverged, force, dryRun bool) error {
+	if err := validateDeletionFlags(deleteArchived, clone, status, clean); err != nil {
+		return err
+	}
+	if clone && status {
+		return fmt.Errorf("--clone and --status are mutually exclusive")
+	}
+	if clean && (clone || status) {
+		return fmt.Errorf("--clean is only available with the default sync mode")
+	}
+	if resetDiverged && (clone || status) {
+		return fmt.Errorf("--reset-diverged is only available with the default sync mode")
+	}
+	if force && !clean && !deleteArchived {
+		return fmt.Errorf("--force requires --clean or --delete-archived")
+	}
+	if dryRun && !clean && !deleteArchived && !resetDiverged {
+		return fmt.Errorf("--dry-run requires --clean, --delete-archived, or --reset-diverged")
+	}
+	return nil
 }
 
 func validateDeletionFlags(deleteArchived, clone, status, clean bool) error {

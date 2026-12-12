@@ -35,6 +35,13 @@ func DecideActions(isDirty bool, currentBranch string, defaultBranch string) Dec
 	return d
 }
 
+// IsDiverged reports whether a local branch and its remote tracking ref have
+// diverged (both ahead and behind). Purely ahead branches (ahead > 0, behind == 0)
+// are NOT considered diverged so local unpushed commits are preserved.
+func IsDiverged(ahead, behind int) bool {
+	return ahead > 0 && behind > 0
+}
+
 // ParseGitStatus parses git status --porcelain output into DirtyFile entries.
 // This is a pure function for testability.
 func ParseGitStatus(output string) []model.DirtyFile {

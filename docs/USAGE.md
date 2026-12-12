@@ -86,15 +86,16 @@ ghorgsync [flags]
 | `--clone` | Clone-only mode: only clone missing repositories (see [Clone-Only Mode](#clone-only-mode)) |
 | `--status` | Status mode: show only dirty repos and branch drift (see [Status Mode](#status-mode)) |
 | `--clean` | After each repository's normal sync work, remove its Git-ignored files and directories (see [Ignored Content Cleanup](#ignored-content-cleanup)). Runs without prompting. |
+| `--reset-diverged` | Reset clean local default branches that have diverged from `origin` (both ahead and behind) to match the remote default branch (see [Resetting Diverged Branches](#resetting-diverged-branches)). Runs without prompting. |
 | `--delete-archived` | Delete verified local clones excluded because they are archived, without prompting. See [Archived Repositories](#archived-repositories). |
 | `--force` | With `--delete-archived`, override local content/history protection. Path and repository identity checks still apply. Accepted with `--clean` for compatibility. |
-| `--dry-run` | Preview removal for `--clean` or `--delete-archived` without deleting selected content or prompting. Requires one of these flags. |
+| `--dry-run` | Preview actions for `--clean`, `--delete-archived`, or `--reset-diverged` without deleting files or modifying branch refs. Requires one of these flags. |
 
 No positional arguments are accepted. `-h` and `--help` print help without loading configuration or contacting GitHub. Invalid flag syntax and unknown flags exit with code `2`.
 
 ### Mode Flags
 
-The `--clone` and `--status` flags are mode flags that change the sync behavior. Mode flags are mutually exclusive; if multiple mode flags are provided, the command exits with an error. `--clean` is available only with the default sync mode, so it cannot be combined with `--clone` or `--status`.
+The `--clone` and `--status` flags are mode flags that change the sync behavior. Mode flags are mutually exclusive; if multiple mode flags are provided, the command exits with an error. `--clean` and `--reset-diverged` are available only with the default sync mode, so they cannot be combined with `--clone` or `--status`.
 
 ### Repository Concurrency
 
@@ -189,8 +190,25 @@ For each included repository that exists locally:
 5. **If clean:**
    - If not on the default branch, checkout the default branch (branch drift correction).
    - Pull with fast-forward-only semantics (`--ff-only`).
-   - Run `git submodule update --init --recursive` again to update submodule pointers to match any new commits brought in by the pull.
-   - Report whether the repo was updated or already current.
+   - If fast-forward fails and `--reset-diverged` is enabled, check whether the local default branch has truly diverged from `origin/<default>` (`ahead > 0` and `behind > 0`); if so, reset to `origin/<default>` (or preview the reset with `--dry-run`).
+   - Run `git submodule update --init --recursive` again to update submodule pointers to match any new commits brought in by the pull or reset.
+   - Report whether the repo was updated, reset, or already current.
+
+### Resetting Diverged Branches
+
+When a remote repository's history is rewritten (for example, by amending or rebasing and force-pushing the default branch), `git pull --ff-only` fails with a `pull-error` because the local default branch and `origin/<default>` have diverged.
+
+Pass `--reset-diverged` to realign clean local default branches with `origin/<default>` without prompting. Use `--reset-diverged --dry-run` first to preview which repositories would be reset while normal sync still runs:
+
+- **Only true divergence is reset:** `--reset-diverged` triggers only after `git pull --ff-only` fails and `git rev-list --left-right --count HEAD...origin/<default>` confirms the branch is both **ahead and behind** (`ahead > 0` and `behind > 0`).
+- **Purely ahead local branches are preserved:** If your local default branch is ahead of `origin/<default>` with `behind == 0` (for example, unpushed local commits), it is never reset.
+- **Dirty working trees are protected:** Repositories with staged, unstaged, or non-ignored untracked changes are still reported as `dirty` and skipped.
+- **Identity checks remain mandatory:** Repositories failing origin verification (`identity-error`) are left untouched.
+- **Other pull errors are unchanged:** Network, authentication, or missing-upstream errors continue to report `pull-error` and exit with code `1`.
+- **Submodules:** After a successful reset, `git submodule update --init --recursive` runs to align submodule pointers with the new `HEAD`.
+- **Summary & exit code:** Completed resets count toward `updated` (and `branch-drift` if the repository was also checked out from a non-default branch). Dry-run previews (`[would-reset: ...]`) do not increment `updated` or `errors` and exit with code `0`.
+
+`--reset-diverged` is only available with default sync mode (cannot be combined with `--clone` or `--status`) and does not accept `--force` on its own.
 
 ### Ignored Content Cleanup
 
@@ -212,7 +230,7 @@ At normal verbosity, each repository shows the aggregate cleanup plan before rem
 
 - **Never deletes directories by default:** unknown folders and excluded-but-present repos are reported but left untouched. Explicit removal options are the exceptions: `--delete-archived` removes only verified archived clones as described below; `--clean` removes only Git-ignored files and directories inside managed repositories without prompting.
 - **Never discards local changes during sync:** dirty repos are skipped for checkout/pull operations. Explicit `--delete-archived --force` authorizes deleting local work in eligible archived clones.
-- **Never runs destructive git commands:** no `git reset --hard`, no `git clean -fd`, no force checkouts.
+- **Never runs destructive git commands by default:** no `git reset --hard`, no `git clean -fd`, no force checkouts. Explicit `--reset-diverged` is the sole exception and runs `git reset --hard origin/<default>` only on clean, identity-verified repositories whose default branch has truly diverged (`ahead > 0` and `behind > 0`).
 - In default sync, `fetch` is performed only after repository identity is verified.
 - `git submodule update --init --recursive` (without `--force`) is safe and will not overwrite local changes inside submodule directories.
 

@@ -31,8 +31,13 @@ func (m *loggingMockGitRunner) IsDirty(repoDir string) (bool, []model.DirtyFile,
 	return m.dirty, m.dirtyFiles, m.dirtyErr
 }
 func (m *loggingMockGitRunner) DiffStats(repoDir string) (int, int, error) { return 2, 1, nil }
-func (m *loggingMockGitRunner) Checkout(repoDir, branch string) error      { return nil }
-func (m *loggingMockGitRunner) PullFF(repoDir string) (bool, error)        { return true, nil }
+func (m *loggingMockGitRunner) Checkout(repoDir, branch string) error { return nil }
+func (m *loggingMockGitRunner) PullFF(repoDir string) (bool, error)   { return true, nil }
+func (m *loggingMockGitRunner) AheadBehind(repoDir, remoteRef string) (int, int, error) {
+	return 1, 2, nil
+}
+func (m *loggingMockGitRunner) ShortRev(repoDir, rev string) (string, error) { return "abc1234", nil }
+func (m *loggingMockGitRunner) ResetHard(repoDir, remoteRef string) error    { return nil }
 func (m *loggingMockGitRunner) RemoteURL(repoDir string) (string, error) {
 	return "https://github.com/acme/repo.git", nil
 }
@@ -187,5 +192,37 @@ func TestNewEngine_VerbosityOneWrapsWithLogging(t *testing.T) {
 	eng := NewEngine("/tmp", 1, logf, nil)
 	if _, ok := eng.Git.(*LoggingGitRunner); !ok {
 		t.Fatal("expected LoggingGitRunner at verbosity 1")
+	}
+}
+
+func TestLoggingGitRunner_LogsDivergenceAndReset(t *testing.T) {
+	var logs []string
+	runner := NewLoggingGitRunner(&loggingMockGitRunner{}, func(format string, args ...any) {
+		logs = append(logs, fmt.Sprintf(format, args...))
+	})
+
+	ahead, behind, err := runner.AheadBehind("/repos/repo", "origin/main")
+	if err != nil || ahead != 1 || behind != 2 {
+		t.Fatalf("AheadBehind = (%d, %d, %v), want (1, 2, nil)", ahead, behind, err)
+	}
+	sha, err := runner.ShortRev("/repos/repo", "HEAD")
+	if err != nil || sha != "abc1234" {
+		t.Fatalf("ShortRev = (%q, %v), want (abc1234, nil)", sha, err)
+	}
+	if err := runner.ResetHard("/repos/repo", "origin/main"); err != nil {
+		t.Fatalf("ResetHard failed: %v", err)
+	}
+
+	joined := strings.Join(logs, "\n")
+	for _, want := range []string{
+		"git cmd: git -C /repos/repo rev-list --left-right --count HEAD...origin/main",
+		"git exit: 0 ahead=1 behind=2",
+		"git cmd: git -C /repos/repo rev-parse --short HEAD",
+		`git exit: 0 rev="abc1234"`,
+		"git cmd: git -C /repos/repo reset --hard origin/main",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("logs missing %q:\n%s", want, joined)
+		}
 	}
 }

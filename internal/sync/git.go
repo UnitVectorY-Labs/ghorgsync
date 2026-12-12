@@ -19,6 +19,9 @@ type GitRunner interface {
 	DiffStats(repoDir string) (int, int, error) // additions, deletions
 	Checkout(repoDir, branch string) error
 	PullFF(repoDir string) (bool, error) // returns true if changes were pulled
+	AheadBehind(repoDir, remoteRef string) (int, int, error)
+	ShortRev(repoDir, rev string) (string, error)
+	ResetHard(repoDir, remoteRef string) error
 	RemoteURL(repoDir string) (string, error)
 	StatusShort(repoDir string) (string, error) // returns colorized short status output
 	IgnoredPaths(repoDir string) ([]string, error)
@@ -177,6 +180,58 @@ func (g *ExecGitRunner) PullFF(repoDir string) (bool, error) {
 
 	headAfter := getHead(repoDir)
 	return headBefore != headAfter, nil
+}
+
+func (g *ExecGitRunner) AheadBehind(repoDir, remoteRef string) (int, int, error) {
+	cmd := exec.Command("git", "-C", repoDir, "rev-list", "--left-right", "--count", "HEAD..."+remoteRef)
+	out, err := cmd.CombinedOutput()
+	if s := strings.TrimSpace(string(out)); s != "" {
+		g.tracefSafe("git output: %s", s)
+	}
+	if err != nil {
+		return 0, 0, fmt.Errorf("git rev-list --left-right --count HEAD...%s: %s: %w", remoteRef, strings.TrimSpace(string(out)), err)
+	}
+	return parseAheadBehind(string(out))
+}
+
+func parseAheadBehind(output string) (int, int, error) {
+	fields := strings.Fields(strings.TrimSpace(output))
+	if len(fields) != 2 {
+		return 0, 0, fmt.Errorf("unexpected rev-list count output %q", strings.TrimSpace(output))
+	}
+	ahead, err := strconv.Atoi(fields[0])
+	if err != nil {
+		return 0, 0, fmt.Errorf("invalid ahead count %q: %w", fields[0], err)
+	}
+	behind, err := strconv.Atoi(fields[1])
+	if err != nil {
+		return 0, 0, fmt.Errorf("invalid behind count %q: %w", fields[1], err)
+	}
+	return ahead, behind, nil
+}
+
+func (g *ExecGitRunner) ShortRev(repoDir, rev string) (string, error) {
+	cmd := exec.Command("git", "-C", repoDir, "rev-parse", "--short", rev)
+	out, err := cmd.CombinedOutput()
+	if s := strings.TrimSpace(string(out)); s != "" {
+		g.tracefSafe("git output: %s", s)
+	}
+	if err != nil {
+		return "", fmt.Errorf("git rev-parse --short %s: %s: %w", rev, strings.TrimSpace(string(out)), err)
+	}
+	return strings.TrimSpace(string(out)), nil
+}
+
+func (g *ExecGitRunner) ResetHard(repoDir, remoteRef string) error {
+	cmd := exec.Command("git", "-C", repoDir, "reset", "--hard", remoteRef)
+	out, err := cmd.CombinedOutput()
+	if s := strings.TrimSpace(string(out)); s != "" {
+		g.tracefSafe("git output:\n%s", s)
+	}
+	if err != nil {
+		return fmt.Errorf("git reset --hard %s: %s: %w", remoteRef, strings.TrimSpace(string(out)), err)
+	}
+	return nil
 }
 
 func getHead(repoDir string) string {

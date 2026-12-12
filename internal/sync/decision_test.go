@@ -139,3 +139,54 @@ func TestParseGitStatus_UninitializedSubmodule(t *testing.T) {
 		t.Errorf("expected vendor/some-lib/, got %s", files[0].Path)
 	}
 }
+
+func TestIsDiverged(t *testing.T) {
+	tests := []struct {
+		name   string
+		ahead  int
+		behind int
+		want   bool
+	}{
+		{name: "up to date", ahead: 0, behind: 0, want: false},
+		{name: "local ahead only (unpushed work)", ahead: 2, behind: 0, want: false},
+		{name: "behind only (fast-forwardable)", ahead: 0, behind: 3, want: false},
+		{name: "diverged 1 and 1", ahead: 1, behind: 1, want: true},
+		{name: "diverged many", ahead: 4, behind: 2, want: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := IsDiverged(tt.ahead, tt.behind); got != tt.want {
+				t.Errorf("IsDiverged(%d, %d) = %v, want %v", tt.ahead, tt.behind, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestParseAheadBehind(t *testing.T) {
+	tests := []struct {
+		name       string
+		input      string
+		wantAhead  int
+		wantBehind int
+		wantErr    bool
+	}{
+		{name: "tab separated", input: "1\t2\n", wantAhead: 1, wantBehind: 2},
+		{name: "space separated", input: "0 5", wantAhead: 0, wantBehind: 5},
+		{name: "zeros", input: "0\t0\n", wantAhead: 0, wantBehind: 0},
+		{name: "empty", input: "", wantErr: true},
+		{name: "single field", input: "1\n", wantErr: true},
+		{name: "non-numeric ahead", input: "x\t1", wantErr: true},
+		{name: "non-numeric behind", input: "1\ty", wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ahead, behind, err := parseAheadBehind(tt.input)
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("parseAheadBehind(%q) error = %v, wantErr %v", tt.input, err, tt.wantErr)
+			}
+			if !tt.wantErr && (ahead != tt.wantAhead || behind != tt.wantBehind) {
+				t.Errorf("parseAheadBehind(%q) = (%d, %d), want (%d, %d)", tt.input, ahead, behind, tt.wantAhead, tt.wantBehind)
+			}
+		})
+	}
+}
