@@ -14,7 +14,7 @@ This is a Go based command line application the follows idiomatic Go conventions
 - Non-destructive rules (hard constraints):
   - never delete directories by default; explicit `--clean` may remove only ignored content, and explicit `--delete-archived` may remove verified archived clones without prompting
   - never discard local changes; archived deletion must retain tracked changes, non-ignored untracked files, and unpublished history unless `--force` explicitly authorizes their deletion; ignored content may be deleted with an eligible archived clone
-  - never run destructive git commands (no `reset --hard`, no `clean -fd`, no force checkout)
+  - never run destructive git commands by default (no `reset --hard`, no `clean -fd`, no force checkout); explicit `--reset-diverged` may run `git reset --hard origin/<defaultBranch>` only on clean, identity-verified repositories whose default branch has truly diverged (`ahead > 0` and `behind > 0`, never purely ahead local branches)
 - Default branch is per-repository and must be sourced from GitHub metadata, not assumed.
 - Decision rules per repository:
   - Always safe: `fetch`.

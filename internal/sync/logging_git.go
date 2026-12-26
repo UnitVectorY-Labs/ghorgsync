@@ -109,6 +109,38 @@ func (g *LoggingGitRunner) PullFF(repoDir string) (bool, error) {
 	return updated, nil
 }
 
+func (g *LoggingGitRunner) AheadBehind(repoDir, remoteRef string) (int, int, error) {
+	g.logf("git cmd: git -C %s rev-list --left-right --count HEAD...%s", repoDir, remoteRef)
+	ahead, behind, err := g.next.AheadBehind(repoDir, remoteRef)
+	if err != nil {
+		g.logf("git exit: 1 error=%q", err.Error())
+		return 0, 0, err
+	}
+	g.logf("git exit: 0 ahead=%d behind=%d", ahead, behind)
+	return ahead, behind, nil
+}
+
+func (g *LoggingGitRunner) ShortRev(repoDir, rev string) (string, error) {
+	g.logf("git cmd: git -C %s rev-parse --short %s", repoDir, rev)
+	sha, err := g.next.ShortRev(repoDir, rev)
+	if err != nil {
+		g.logf("git exit: 1 error=%q", err.Error())
+		return "", err
+	}
+	g.logf("git exit: 0 rev=%q", sha)
+	return sha, nil
+}
+
+func (g *LoggingGitRunner) ResetHard(repoDir, remoteRef string) error {
+	g.logf("git cmd: git -C %s reset --hard %s", repoDir, remoteRef)
+	if err := g.next.ResetHard(repoDir, remoteRef); err != nil {
+		g.logf("git exit: 1 error=%q", err.Error())
+		return err
+	}
+	g.logf("git exit: 0")
+	return nil
+}
+
 func (g *LoggingGitRunner) RemoteURL(repoDir string) (string, error) {
 	g.logf("git cmd: git -C %s remote get-url origin", repoDir)
 	remote, err := g.next.RemoteURL(repoDir)

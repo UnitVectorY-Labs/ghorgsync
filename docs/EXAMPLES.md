@@ -362,6 +362,30 @@ $ ghorgsync --clean --dry-run
 
 `--clean` runs non-interactively; `--force` is not required. Add `--verbose` to either command to list every path that would be removed (dry run) or that was removed (cleanup).
 
+### Resetting Diverged Default Branches
+
+When a remote repository's default branch history was rewritten (force-pushed), a normal run reports `[pull-error]`. Preview which clean repositories would be reset without modifying any branch refs (normal sync still runs):
+
+```
+$ ghorgsync --reset-diverged --dry-run
+  repo api-service [would-reset: main dd1a36a -> ede04b6 (ahead 1, behind 1) (dry-run)]
+
+Summary:
+  total: 10 | cloned: 0 | updated: 0 | dirty: 0 | branch-drift: 0 | unknown: 0 | excluded-but-present: 0 | errors: 0
+```
+
+Reset those clean, diverged default branches to match `origin`:
+
+```
+$ ghorgsync --reset-diverged
+  repo api-service [reset: main dd1a36a -> ede04b6 (ahead 1, behind 1)]
+
+Summary:
+  total: 10 | cloned: 0 | updated: 1 | dirty: 0 | branch-drift: 0 | unknown: 0 | excluded-but-present: 0 | errors: 0
+```
+
+Dirty repositories and local default branches that are purely ahead of `origin` (`behind == 0`) are never reset. See [Resetting Diverged Branches](USAGE.md#resetting-diverged-branches) for all safety rules.
+
 ## Troubleshooting
 
 ### Missing Dotfile

@@ -62,13 +62,49 @@ func TestValidateDeletionFlags(t *testing.T) {
 	}
 }
 
+func TestValidateFlags(t *testing.T) {
+	tests := []struct {
+		name           string
+		clone          bool
+		status         bool
+		clean          bool
+		deleteArchived bool
+		resetDiverged  bool
+		force          bool
+		dryRun         bool
+		wantErr        bool
+	}{
+		{name: "default sync"},
+		{name: "reset-diverged alone", resetDiverged: true},
+		{name: "reset-diverged with dry-run", resetDiverged: true, dryRun: true},
+		{name: "reset-diverged with clean", resetDiverged: true, clean: true},
+		{name: "reset-diverged with delete-archived", resetDiverged: true, deleteArchived: true},
+		{name: "reset-diverged with clone rejected", resetDiverged: true, clone: true, wantErr: true},
+		{name: "reset-diverged with status rejected", resetDiverged: true, status: true, wantErr: true},
+		{name: "reset-diverged with force rejected", resetDiverged: true, force: true, wantErr: true},
+		{name: "bare dry-run rejected", dryRun: true, wantErr: true},
+		{name: "bare force rejected", force: true, wantErr: true},
+		{name: "clean with dry-run", clean: true, dryRun: true},
+		{name: "delete-archived with force and dry-run", deleteArchived: true, force: true, dryRun: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := validateFlags(tt.clone, tt.status, tt.clean, tt.deleteArchived, tt.resetDiverged, tt.force, tt.dryRun)
+			if (err != nil) != tt.wantErr {
+				t.Errorf("validateFlags() error = %v, wantErr %v", err, tt.wantErr)
+			}
+		})
+	}
+}
+
 func TestUsageSafetyBoundaries(t *testing.T) {
 	var out bytes.Buffer
 	flags := flag.NewFlagSet("ghorgsync", flag.ContinueOnError)
 	flags.SetOutput(&out)
 	flags.Bool("status", false, "Show local status")
 	printUsage(&out, flags)
-	for _, want := range []string{"Usage: ghorgsync [flags]", ".ghorgsync", "only reads local state", "normal sync still runs", "--force", "-status"} {
+	for _, want := range []string{"Usage: ghorgsync [flags]", ".ghorgsync", "only reads local state", "normal sync still runs", "--reset-diverged", "--force", "-status"} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("help missing %q", want)
 		}

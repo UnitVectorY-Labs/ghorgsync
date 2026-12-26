@@ -142,3 +142,57 @@ func TestWorkspaceOutputAndSummary(t *testing.T) {
 		})
 	}
 }
+
+func TestRepoResetOutput(t *testing.T) {
+	tests := []struct {
+		name        string
+		branchDrift bool
+		dryRun      bool
+		want        string
+	}{
+		{
+			name: "normal reset",
+			want: "[reset: main dd1a36a -> ede04b6 (ahead 1, behind 2)]",
+		},
+		{
+			name:   "dry-run reset",
+			dryRun: true,
+			want:   "[would-reset: main dd1a36a -> ede04b6 (ahead 1, behind 2) (dry-run)]",
+		},
+		{
+			name:        "branch drift reset",
+			branchDrift: true,
+			want:        "[branch-drift: checked out main, reset dd1a36a -> ede04b6 (ahead 1, behind 2)]",
+		},
+		{
+			name:        "branch drift dry-run reset",
+			branchDrift: true,
+			dryRun:      true,
+			want:        "[branch-drift: checked out main, would-reset dd1a36a -> ede04b6 (ahead 1, behind 2) (dry-run)]",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			file, err := os.CreateTemp(t.TempDir(), "output")
+			if err != nil {
+				t.Fatal(err)
+			}
+			original := os.Stdout
+			os.Stdout = file
+			defer func() { os.Stdout = original; file.Close() }()
+
+			p := NewPrinter(false, 0, true)
+			p.RepoReset("my-repo", "main", "dd1a36a", "ede04b6", 1, 2, tt.branchDrift, tt.dryRun)
+
+			data, err := os.ReadFile(file.Name())
+			if err != nil {
+				t.Fatal(err)
+			}
+			out := string(data)
+			if !strings.Contains(out, tt.want) {
+				t.Errorf("output = %q, want substring %q", out, tt.want)
+			}
+		})
+	}
+}
