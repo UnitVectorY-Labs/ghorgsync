@@ -1,8 +1,10 @@
 package sync
 
 import (
+	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/UnitVectorY-Labs/ghorgsync/internal/model"
 )
@@ -14,6 +16,7 @@ type mockGitRunner struct {
 	dirty               bool
 	dirtyFiles          []model.DirtyFile
 	dirtyErr            error
+	diffStatsErr        error
 	statusOutput        string
 	statusErr           error
 	remoteURL           string
@@ -22,7 +25,9 @@ type mockGitRunner struct {
 	ahead               int
 	behind              int
 	aheadBehindErr      error
+	aheadBehindCalled   bool
 	shortRevs           map[string]string
+	shortRevErr         error
 	resetErr            error
 	resetCalled         bool
 	resetRef            string
@@ -43,9 +48,13 @@ func (m *mockGitRunner) SubmoduleUpdate(repoDir string) error {
 func (m *mockGitRunner) Checkout(repoDir, branch string) error { return nil }
 func (m *mockGitRunner) PullFF(repoDir string) (bool, error)   { return m.pullChanged, m.pullErr }
 func (m *mockGitRunner) AheadBehind(repoDir, remoteRef string) (int, int, error) {
+	m.aheadBehindCalled = true
 	return m.ahead, m.behind, m.aheadBehindErr
 }
 func (m *mockGitRunner) ShortRev(repoDir, rev string) (string, error) {
+	if m.shortRevErr != nil {
+		return "", m.shortRevErr
+	}
 	if m.shortRevs != nil {
 		return m.shortRevs[rev], nil
 	}
@@ -62,7 +71,7 @@ func (m *mockGitRunner) RemoteURL(repoDir string) (string, error) {
 	}
 	return "https://github.com/acme/test-repo.git", nil
 }
-func (m *mockGitRunner) DiffStats(repoDir string) (int, int, error) { return 0, 0, nil }
+func (m *mockGitRunner) DiffStats(repoDir string) (int, int, error) { return 0, 0, m.diffStatsErr }
 func (m *mockGitRunner) CurrentBranch(repoDir string) (string, error) {
 	return m.currentBranch, m.branchErr
 }
@@ -414,5 +423,101 @@ func TestProcessRepo_ResetDivergedRespectsIdentityGate(t *testing.T) {
 	}
 	if mock.resetCalled {
 		t.Fatal("ResetHard must never be called on identity mismatch")
+	}
+}
+
+func TestProcessRepo_InterruptedDiffStatsNotSwallowed(t *testing.T) {
+	timeoutErr := &GitIdleTimeoutError{Operation: "diff", Limit: time.Minute}
+	eng := &Engine{
+		Git: &mockGitRunner{
+			currentBranch: "main",
+			dirty:         true,
+			dirtyFiles:    []model.DirtyFile{{Path: "file.go", Unstaged: true}},
+			diffStatsErr:  timeoutErr,
+		},
+		BaseDir: "/tmp",
+	}
+	repo := model.RepoInfo{Name: "test-repo", DefaultBranch: "main", CloneURL: "https://github.com/acme/test-repo.git"}
+
+	result := eng.ProcessRepo(repo)
+	if result.Action != model.ActionFetchError || !errors.Is(result.Error, timeoutErr) {
+		t.Fatalf("expected ActionFetchError with timeout, got action=%v err=%v", result.Action, result.Error)
+	}
+}
+
+func TestStatusRepo_InterruptedStatusShortNotSwallowed(t *testing.T) {
+	eng := &Engine{
+		Git: &mockGitRunner{
+			currentBranch: "main",
+			dirty:         true,
+			dirtyFiles:    []model.DirtyFile{{Path: "file.go", Unstaged: true}},
+			statusErr:     context.Canceled,
+		},
+		BaseDir: "/tmp",
+	}
+	repo := model.RepoInfo{Name: "test-repo", DefaultBranch: "main", CloneURL: "https://github.com/acme/test-repo.git"}
+
+	result := eng.StatusRepo(repo)
+	if result.Action != model.ActionFetchError || !errors.Is(result.Error, context.Canceled) {
+		t.Fatalf("expected ActionFetchError with context.Canceled, got action=%v err=%v", result.Action, result.Error)
+	}
+}
+
+func TestProcessRepo_ResetDivergedSkipsResetWhenPullInterrupted(t *testing.T) {
+	timeoutErr := &GitIdleTimeoutError{Operation: "pull", Limit: 2 * time.Minute}
+	mock := &mockGitRunner{
+		currentBranch: "main",
+		pullErr:       timeoutErr,
+		ahead:         1,
+		behind:        1,
+	}
+	eng := &Engine{Git: mock, BaseDir: "/tmp", ResetDiverged: true}
+	repo := model.RepoInfo{Name: "test-repo", DefaultBranch: "main", CloneURL: "https://github.com/acme/test-repo.git"}
+
+	result := eng.ProcessRepo(repo)
+	if result.Action != model.ActionPullError || !errors.Is(result.Error, timeoutErr) {
+		t.Fatalf("expected ActionPullError with timeout, got action=%v err=%v", result.Action, result.Error)
+	}
+	if mock.aheadBehindCalled || mock.resetCalled {
+		t.Fatal("divergence inspection and reset must not run after interrupted pull")
+	}
+}
+
+func TestProcessRepo_ResetDivergedPropagatesAheadBehindInterruption(t *testing.T) {
+	mock := &mockGitRunner{
+		currentBranch:  "main",
+		pullErr:        errors.New("not possible to fast-forward"),
+		aheadBehindErr: context.Canceled,
+	}
+	eng := &Engine{Git: mock, BaseDir: "/tmp", ResetDiverged: true}
+	repo := model.RepoInfo{Name: "test-repo", DefaultBranch: "main", CloneURL: "https://github.com/acme/test-repo.git"}
+
+	result := eng.ProcessRepo(repo)
+	if result.Action != model.ActionResetError || !errors.Is(result.Error, context.Canceled) {
+		t.Fatalf("expected ActionResetError with context.Canceled, got action=%v err=%v", result.Action, result.Error)
+	}
+	if mock.resetCalled {
+		t.Fatal("ResetHard must not run after interrupted AheadBehind")
+	}
+}
+
+func TestProcessRepo_ResetDivergedPropagatesShortRevInterruption(t *testing.T) {
+	timeoutErr := &GitIdleTimeoutError{Operation: "rev-parse", Limit: time.Minute}
+	mock := &mockGitRunner{
+		currentBranch: "main",
+		pullErr:       errors.New("not possible to fast-forward"),
+		ahead:         1,
+		behind:        1,
+		shortRevErr:   timeoutErr,
+	}
+	eng := &Engine{Git: mock, BaseDir: "/tmp", ResetDiverged: true}
+	repo := model.RepoInfo{Name: "test-repo", DefaultBranch: "main", CloneURL: "https://github.com/acme/test-repo.git"}
+
+	result := eng.ProcessRepo(repo)
+	if result.Action != model.ActionResetError || !errors.Is(result.Error, timeoutErr) {
+		t.Fatalf("expected ActionResetError with timeout, got action=%v err=%v", result.Action, result.Error)
+	}
+	if mock.resetCalled {
+		t.Fatal("ResetHard must not run after interrupted ShortRev")
 	}
 }
